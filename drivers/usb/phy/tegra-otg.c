@@ -33,6 +33,7 @@
 #include <linux/export.h>
 #include <linux/pm_runtime.h>
 #include <linux/extcon.h>
+#include <linux/moduleparam.h>
 #include <linux/gpio.h>
 #include <linux/regulator/consumer.h>
 #include <linux/usb/hcd.h>
@@ -60,7 +61,33 @@
 #define DBG(stuff...)	do {} while (0)
 #endif
 
-#define YCABLE_CHARGING_CURRENT_UA 1200000u
+/*
+ * Charge current requested when a powered OTG Y-cable is attached.
+ * Stock ElementalX: 1.2 A. Raised to 1.5 A for the Nexus 9 (flounder).
+ */
+#define YCABLE_CHARGING_CURRENT_UA 1500000u
+
+/*
+ * ycable_no_boost - never power the USB port from the tablet battery.
+ *
+ * Stock behaviour: in USB host (OTG) mode with no charger on the
+ * Y-cable, the tablet turns on its 5 V boost and powers the accessory
+ * itself. In a vehicle that drains the battery whenever the ignition
+ * is off, and the driver never goes back to charging when power
+ * returns.
+ *
+ * With this set to Y (the default):
+ *   - the 5 V boost is never turned on, so the accessory runs only
+ *     from Y-cable power;
+ *   - when Y-cable power returns while still in host mode, charging
+ *     restarts and the "Y-cable" state is reported again.
+ *
+ * Side effect: OTG accessories without their own power will not work.
+ * Restore stock behaviour at runtime (as root) with:
+ *   echo N > /sys/module/tegra_otg/parameters/ycable_no_boost
+ */
+static bool ycable_no_boost = true;
+module_param(ycable_no_boost, bool, 0644);
 
 struct tegra_otg {
 	struct platform_device *pdev;
@@ -366,7 +393,9 @@ static int tegra_otg_start_host(struct tegra_otg *tegra, int on)
 					YCABLE_CHARGING_CURRENT_UA);
 			tegra->y_cable_conn = true;
 			tegra_otg_set_extcon_state(tegra);
-		} else {
+		} else if (!ycable_no_boost) {
+			/* Stock: no charger, so power the accessory from
+			 * the battery. Skipped when ycable_no_boost is set. */
 			tegra_otg_vbus_enable(tegra->vbus_reg, 1);
 		}
 		tegra_start_host(tegra);
@@ -426,13 +455,27 @@ static void tegra_change_otg_state(struct tegra_otg *tegra,
 		}
 	}
 
-	if (tegra->support_y_cable && tegra->y_cable_conn &&
+	if (tegra->support_y_cable &&
 			from == to && from == OTG_STATE_A_HOST) {
-		if (!(tegra->int_status & USB_VBUS_STATUS)) {
+		if (tegra->y_cable_conn &&
+				!(tegra->int_status & USB_VBUS_STATUS)) {
+			/* Y-cable charger removed: stop charging. Stock would
+			 * now switch on the 5 V boost; ycable_no_boost skips it. */
 			DBG("%s(%d) Charger disconnect\n", __func__, __LINE__);
 			tegra_otg_set_current(tegra->vbus_bat_reg, 0);
-			tegra_otg_vbus_enable(tegra->vbus_reg, 1);
+			if (!ycable_no_boost)
+				tegra_otg_vbus_enable(tegra->vbus_reg, 1);
 			tegra->y_cable_conn = false;
+			tegra_otg_set_extcon_state(tegra);
+		} else if (ycable_no_boost && !tegra->y_cable_conn &&
+				(tegra->int_status & USB_VBUS_STATUS)) {
+			/* Y-cable power returned while still in host mode (for
+			 * example, ignition back on): start charging again and
+			 * report the Y-cable. Stock had no handling for this. */
+			DBG("%s(%d) Charger reconnect\n", __func__, __LINE__);
+			tegra_otg_set_current(tegra->vbus_bat_reg,
+					YCABLE_CHARGING_CURRENT_UA);
+			tegra->y_cable_conn = true;
 			tegra_otg_set_extcon_state(tegra);
 		}
 	}
@@ -1125,7 +1168,9 @@ static void tegra_otg_resume(struct device *dev)
 				YCABLE_CHARGING_CURRENT_UA);
 			tegra->y_cable_conn = true;
 			tegra_otg_set_extcon_state(tegra);
-		} else {
+		} else if (!ycable_no_boost) {
+			/* Stock: no charger, so power the accessory from
+			 * the battery. Skipped when ycable_no_boost is set. */
 			tegra_otg_vbus_enable(tegra->vbus_reg, 1);
 		}
 	}
