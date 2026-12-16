@@ -32,6 +32,16 @@
 #include <linux/extcon.h>
 #include <linux/spinlock.h>
 
+/*
+ * On the Nexus 9 (flounder) the "Y-cable" state is published by the
+ * tegra-otg extcon device, not by the default charger-detect device
+ * (tegra-udc), and the board file never sets y_cable_extcon_name.
+ * Stock therefore failed at boot with
+ * "Cable Y-cable registration failed: -22" and Android never saw
+ * Y-cable power as a charger. Fall back to this device name.
+ */
+#define YCABLE_EXTCON_NAME "tegra-otg"
+
 #define CHARGER_TYPE_DETECTION_DEFAULT_DEBOUNCE_TIME_MS		500
 
 struct power_supply_extcon {
@@ -128,6 +138,14 @@ static int power_supply_extcon_get_property(struct power_supply *psy,
 	return ret;
 }
 
+/* True when the OTG driver reports a powered Y-cable. */
+static bool psy_extcon_y_cable_attached(void)
+{
+	struct extcon_dev *otg_edev = extcon_get_extcon_dev(YCABLE_EXTCON_NAME);
+
+	return otg_edev && extcon_get_cable_state(otg_edev, "Y-cable") > 0;
+}
+
 static int power_supply_extcon_remove_cable(
 		struct power_supply_extcon *psy_extcon,
 		struct extcon_dev *edev)
@@ -185,7 +203,9 @@ static int power_supply_extcon_attach_cable(
 		psy_extcon->ac_online = 1;
 		dev_info(psy_extcon->dev,
 			"USB Apple 2A-charger cable detected\n");
-	} else if (true == extcon_get_cable_state(edev, "Y-cable")) {
+	} else if (psy_extcon_y_cable_attached()) {
+		/* Asked on the OTG device, because edev may be tegra-udc,
+		 * which has no "Y-cable" (e.g. the check done at boot). */
 		psy_extcon->ac_online = 1;
 		dev_info(psy_extcon->dev, "Y cable charging detected\n");
 	} else {
@@ -323,10 +343,11 @@ static int psy_extcon_probe(struct platform_device *pdev)
 		cable->psy_extcon = psy_extcon;
 		cable->nb.notifier_call = psy_extcon_extcon_notifier;
 
-		if (strcmp(cable->name, "Y-cable") == 0 &&
-				pdata->y_cable_extcon_name) {
+		if (strcmp(cable->name, "Y-cable") == 0) {
+			/* See YCABLE_EXTCON_NAME at the top of this file */
 			ret = extcon_register_interest(cable->extcon_dev,
-				pdata->y_cable_extcon_name,
+				pdata->y_cable_extcon_name ?
+				pdata->y_cable_extcon_name : YCABLE_EXTCON_NAME,
 				cable->name, &cable->nb);
 		} else {
 			ret = extcon_register_interest(cable->extcon_dev,
