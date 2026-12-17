@@ -50,3 +50,5 @@ Output: `arch/arm64/boot/Image.gz-dtb`.
 
 GPL-2.0, like the Linux kernel and ElementalX. All credit for the
 ElementalX kernel goes to flar2; the changes above are by Robert Gehring.
+
+Developed with the help of Claude (Anthropic's AI assistant), which wrote much of the code and documentation. Every change was built and tested by me on a real Nexus 9.
